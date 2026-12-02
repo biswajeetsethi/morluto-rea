@@ -19,6 +19,10 @@ import {
 
 const secretVariable = "REA_BROWSER_FINGERPRINT_VERIFIER_SECRET";
 const secret = "rea-storage-fingerprint-private";
+// The shared site sets this same root cookie, so seed it with the site value
+// through a secret to keep captures stable whether or not it was overwritten.
+const rootCookieVariable = "REA_BROWSER_FINGERPRINT_ROOT_COOKIE";
+const rootCookieReference = { source: "secret", secret_id: "root_cookie" };
 const utf8Digest = (value) => createHash("sha256").update(value).digest("hex");
 const literal = (value) => ({ source: "literal", value });
 const secretReference = { source: "secret", secret_id: "storage_secret" };
@@ -41,8 +45,8 @@ const scenarioFor = (executable, origin, value) => {
     storage: {
       // The shared site's favicon response also sets this same cookie.
       cookies: [
-        ["rea-root-cookie", literal("root-fixture")],
-        ["ordinary", literal("ordinary-value")],
+        ["rea-root-cookie", rootCookieReference],
+        ["ordinary", secretReference],
         ["secret", secretReference],
       ].map(([name, value]) => ({
         name,
@@ -57,6 +61,7 @@ const scenarioFor = (executable, origin, value) => {
     },
     secrets: [
       { secret_id: "storage_secret", environment_variable: secretVariable },
+      { secret_id: "root_cookie", environment_variable: rootCookieVariable },
     ],
     capture: { after_each_step: ["storage"], at_end: ["storage"], events: [] },
   };
@@ -72,11 +77,7 @@ const assertCapture = (evidence) => {
     assert.equal(step.artifacts.storage.state, "captured");
     const storage = step.artifacts.storage.value;
     assert.equal(storage.fingerprint_version, 2);
-    for (const entries of [
-      storage.cookies,
-      storage.local_storage,
-      storage.session_storage,
-    ]) {
+    for (const entries of [storage.local_storage, storage.session_storage]) {
       const byName = new Map(entries.map((entry) => [entry.name, entry]));
       assert.equal(
         byName.get("ordinary")?.value_sha256,
@@ -84,6 +85,14 @@ const assertCapture = (evidence) => {
       );
       assert.equal(byName.get("secret")?.value_state, "redacted-secret");
       assert.equal(byName.get("secret")?.value_sha256, null);
+    }
+    // Cookie seeds come from declared secrets, so seeded cookies redact.
+    const cookiesByName = new Map(
+      storage.cookies.map((entry) => [entry.name, entry]),
+    );
+    for (const name of ["ordinary", "secret"]) {
+      assert.equal(cookiesByName.get(name)?.value_state, "redacted-secret");
+      assert.equal(cookiesByName.get(name)?.value_sha256, null);
     }
   }
 };
@@ -139,8 +148,10 @@ const verifyValues = async (capture, compare) => {
 /** Real owned Chromium, public CLI and schema-validated stdio MCP storage identity. */
 export async function verifyScenarioStorageFingerprints(executable, origin) {
   const previousSecret = process.env[secretVariable];
+  const previousRootCookie = process.env[rootCookieVariable];
   const profilesBefore = await scenarioProfiles();
   process.env[secretVariable] = secret;
+  process.env[rootCookieVariable] = "root-fixture";
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL("../rea.mjs", import.meta.url)), "mcp"],
@@ -228,6 +239,9 @@ export async function verifyScenarioStorageFingerprints(executable, origin) {
     () => {
       if (previousSecret === undefined) delete process.env[secretVariable];
       else process.env[secretVariable] = previousSecret;
+      if (previousRootCookie === undefined)
+        delete process.env[rootCookieVariable];
+      else process.env[rootCookieVariable] = previousRootCookie;
     },
     () => client.close(),
     () => transport.close(),

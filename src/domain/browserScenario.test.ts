@@ -61,6 +61,151 @@ it("keeps HTTP token characters and forbidden-header policy distinct", () => {
     ).toBe(false);
 });
 
+it("refuses literal transport credentials and cookie seeds Evidence would record", () => {
+  const scenarioWith = (fields: Record<string, unknown>) => ({
+    browser: { mode: "launch", executable_path: "/opt/chromium" },
+    start_url: { url: "https://app.example.test/" },
+    actions: [
+      {
+        step_id: "request",
+        action: "request",
+        method: "GET",
+        path: "/api",
+        headers: [],
+      },
+    ],
+    ...fields,
+  });
+  const withHeader = (name: string, value: unknown, prefix?: string) =>
+    scenarioWith({
+      actions: [
+        {
+          step_id: "request",
+          action: "request",
+          method: "GET",
+          path: "/api",
+          headers: [{ name, value, prefix }],
+        },
+      ],
+    });
+  const literal = (value: string) => ({ source: "literal", value });
+
+  for (const name of ["Authorization", "authorization"])
+    expect(
+      browserScenarioSchema.safeParse(withHeader(name, literal("Bearer t"))),
+      name,
+    ).toMatchObject({
+      success: false,
+      error: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: ["actions", 0, "headers", 0, "value"],
+            message: expect.stringContaining("not a literal"),
+          }),
+        ]),
+      },
+    });
+  expect(
+    browserScenarioSchema.safeParse(withHeader("Authorization", literal("")))
+      .success,
+  ).toBe(true);
+  expect(
+    browserScenarioSchema.safeParse(
+      withHeader("Authorization", { source: "cookie", name: "sid" }),
+    ).success,
+  ).toBe(true);
+  expect(
+    browserScenarioSchema.safeParse(withHeader("X-Trace", literal("t")))
+      .success,
+  ).toBe(true);
+  // The prefix is recorded as written, so it cannot carry the credential.
+  expect(
+    browserScenarioSchema.safeParse(
+      withHeader("Authorization", literal(""), "Bearer token"),
+    ),
+  ).toMatchObject({
+    success: false,
+    error: {
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          path: ["actions", 0, "headers", 0, "prefix"],
+          message: expect.stringContaining("scheme-only prefix"),
+        }),
+      ]),
+    },
+  });
+  expect(
+    browserScenarioSchema.safeParse(
+      withHeader(
+        "Authorization",
+        { source: "cookie", name: "sid" },
+        "Bearer token",
+      ),
+    ).success,
+  ).toBe(false);
+  expect(
+    browserScenarioSchema.safeParse(
+      withHeader("Authorization", { source: "cookie", name: "sid" }, "Bearer "),
+    ).success,
+  ).toBe(true);
+  expect(
+    browserScenarioSchema.safeParse(
+      withHeader("X-Trace", literal("t"), "Bearer token"),
+    ).success,
+  ).toBe(true);
+
+  const cookieSeed = (value: unknown) =>
+    scenarioWith({
+      storage: {
+        cookies: [
+          {
+            name: "sid",
+            value,
+            destination: { url: "https://app.example.test/" },
+            http_only: true,
+            secure: true,
+            same_site: "Lax",
+          },
+        ],
+      },
+    });
+  expect(
+    browserScenarioSchema.safeParse(cookieSeed(literal("v"))),
+  ).toMatchObject({
+    success: false,
+    error: {
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          path: ["storage", "cookies", 0, "value"],
+          message: expect.stringContaining("not a literal"),
+        }),
+      ]),
+    },
+  });
+  expect(browserScenarioSchema.safeParse(cookieSeed(literal(""))).success).toBe(
+    true,
+  );
+  expect(
+    browserScenarioSchema.safeParse(
+      scenarioWith({
+        secrets: [{ secret_id: "sid", environment_variable: "SID" }],
+        storage: {
+          cookies: [
+            {
+              name: "sid",
+              value: { source: "secret", secret_id: "sid" },
+              destination: { url: "https://app.example.test/" },
+              http_only: true,
+              secure: true,
+              same_site: "Lax",
+            },
+          ],
+        },
+      }),
+    ).success,
+  ).toBe(true);
+});
+
 it("accepts large action, secret, and storage selections", () => {
   const actions = Array.from({ length: 129 }, (_, index) => ({
     step_id: `fill_${index}`,
@@ -74,7 +219,7 @@ it("accepts large action, secret, and storage selections", () => {
   }));
   const cookies = Array.from({ length: 129 }, (_, index) => ({
     name: `cookie_${index}`,
-    value: { source: "literal", value: "value" },
+    value: { source: "secret", secret_id: `secret_${index}` },
     destination: { url: "https://app.example.test/" },
     http_only: false,
     secure: true,
@@ -204,8 +349,8 @@ it("accepts browser inputs with long values, secret names and paths", () => {
         {
           name: longToken,
           value: {
-            source: "literal",
-            value: longValue,
+            source: "secret",
+            secret_id: longToken,
           },
           destination: { url: "https://app.example.test/" },
           http_only: false,
