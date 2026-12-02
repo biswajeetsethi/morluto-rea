@@ -2577,6 +2577,7 @@ it.each([
   "scripts/run-typescript.mjs",
   "scripts/run-typescript.d.mts",
   "scripts/run-turbo.mjs",
+  "scripts/run-turbo.d.mts",
   "turbo.json",
   "tsconfig.json",
   "tsconfig.build.json",
